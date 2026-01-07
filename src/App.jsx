@@ -51,17 +51,22 @@ function App() {
     }
   }
 
-  const handleDownload = () => {
+  const handleDownload = (imageType) => {
     if (!result) return
+
+    const image = imageType === 'preview' ? result.previewImage : result.projectImage
+    const filename = imageType === 'preview' 
+      ? 'paint-by-number-preview.png' 
+      : 'paint-by-number-project.png'
 
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
-    canvas.width = result.image.width
-    canvas.height = result.image.height
-    ctx.drawImage(result.image, 0, 0)
+    canvas.width = image.width
+    canvas.height = image.height
+    ctx.drawImage(image, 0, 0)
     
     const link = document.createElement('a')
-    link.download = 'paint-by-number.png'
+    link.download = filename
     link.href = canvas.toDataURL()
     link.click()
   }
@@ -158,39 +163,67 @@ function App() {
             <div className="card result-card">
               <div className="result-header">
                 <h2>Your Paint-by-Number Project</h2>
-                <button className="download-btn" onClick={handleDownload}>
-                  Download Image
-                </button>
               </div>
               
-              <div className="result-content">
-                <div className="result-image-container">
-                  <img
-                    src={result.image.src}
-                    alt="Paint by Number"
-                    className="result-image"
-                  />
+              <div className="images-container">
+                <div className="image-card">
+                  <h3>Preview Image</h3>
+                  <p className="image-description">Color preview of your paint-by-number</p>
+                  <div className="result-image-container">
+                    <img
+                      src={result.previewImage.src}
+                      alt="Paint by Number Preview"
+                      className="result-image"
+                    />
+                  </div>
+                  <button 
+                    className="download-btn" 
+                    onClick={() => handleDownload('preview')}
+                  >
+                    Download Preview
+                  </button>
                 </div>
 
-                <div className="color-palette">
-                  <h3>Color Palette ({result.palette.length} colors)</h3>
-                  <div className="colors-grid">
-                    {result.palette.map((color) => (
-                      <div key={color.id} className="color-item">
-                        <div
-                          className="color-swatch"
-                          style={{ backgroundColor: color.hex }}
-                        />
-                        <div className="color-info">
-                          <span className="color-number">#{color.id}</span>
-                          <span className="color-hex">{color.hex}</span>
-                          <span className="color-rgb">
-                            RGB({color.r}, {color.g}, {color.b})
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                <div className="image-card">
+                  <h3>Paint Project</h3>
+                  <p className="image-description">Print this image and paint by numbers</p>
+                  <div className="result-image-container">
+                    <img
+                      src={result.projectImage.src}
+                      alt="Paint by Number Project"
+                      className="result-image"
+                    />
                   </div>
+                  <button 
+                    className="download-btn download-primary" 
+                    onClick={() => handleDownload('project')}
+                  >
+                    Download Project
+                  </button>
+                </div>
+              </div>
+
+              <div className="color-palette-section">
+                <h3>Color Palette ({result.palette.length} colors)</h3>
+                <p className="palette-description">
+                  Match the numbers in your paint project with these colors
+                </p>
+                <div className="colors-grid">
+                  {result.palette.map((color) => (
+                    <div key={color.id} className="color-item">
+                      <div
+                        className="color-swatch"
+                        style={{ backgroundColor: color.hex }}
+                      />
+                      <div className="color-info">
+                        <span className="color-number">Color #{color.id}</span>
+                        <span className="color-hex">{color.hex}</span>
+                        <span className="color-rgb">
+                          RGB({color.r}, {color.g}, {color.b})
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>

@@ -225,13 +225,55 @@ function mapToPalette(pixel, palette) {
 }
 
 /**
+ * Find region centers for number placement
+ */
+function findRegionCenters(colorMap, width, height, palette) {
+  const regions = {};
+  
+  // Initialize regions
+  palette.forEach((_, index) => {
+    regions[index] = {
+      pixels: [],
+      centerX: 0,
+      centerY: 0
+    };
+  });
+  
+  // Collect all pixels for each color
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const colorIndex = colorMap[idx];
+      if (colorIndex !== undefined) {
+        regions[colorIndex].pixels.push({ x, y });
+      }
+    }
+  }
+  
+  // Calculate centers for each region
+  Object.keys(regions).forEach(key => {
+    const region = regions[key];
+    if (region.pixels.length > 0) {
+      const sumX = region.pixels.reduce((sum, p) => sum + p.x, 0);
+      const sumY = region.pixels.reduce((sum, p) => sum + p.y, 0);
+      region.centerX = Math.round(sumX / region.pixels.length);
+      region.centerY = Math.round(sumY / region.pixels.length);
+    }
+  });
+  
+  return regions;
+}
+
+/**
  * Generate paint-by-number image
  */
 export function generatePaintByNumber(image, difficulty = 'medium') {
   return new Promise((resolve) => {
     const settings = getDifficultySettings(difficulty);
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
+    const previewCanvas = document.createElement('canvas');
+    const projectCanvas = document.createElement('canvas');
+    const previewCtx = previewCanvas.getContext('2d');
+    const projectCtx = projectCanvas.getContext('2d');
     
     // Set canvas size (max 800px for performance)
     const maxSize = 800;
@@ -244,12 +286,14 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
       height = Math.round(height * scale);
     }
     
-    canvas.width = width;
-    canvas.height = height;
+    previewCanvas.width = width;
+    previewCanvas.height = height;
+    projectCanvas.width = width;
+    projectCanvas.height = height;
     
     // Draw image to canvas
-    ctx.drawImage(image, 0, 0, width, height);
-    let imageData = ctx.getImageData(0, 0, width, height);
+    previewCtx.drawImage(image, 0, 0, width, height);
+    let imageData = previewCtx.getImageData(0, 0, width, height);
     
     // Apply blur if needed
     if (settings.blurRadius > 0) {
@@ -259,10 +303,11 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     // Quantize colors
     const palette = quantizeColors(imageData, settings.colorCount);
     
-    // Map pixels to palette
+    // Map pixels to palette and create color map
     const data = imageData.data;
     const outputData = new ImageData(width, height);
     const output = outputData.data;
+    const colorMap = new Array(width * height);
     
     for (let i = 0; i < data.length; i += 4) {
       const pixel = {
@@ -271,53 +316,205 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
         b: data[i + 2]
       };
       
-      const color = mapToPalette(pixel, palette);
+      // Find nearest color in palette
+      let minDist = Infinity;
+      let nearestColorIndex = 0;
+      palette.forEach((color, index) => {
+        const dist = Math.sqrt(
+          Math.pow(pixel.r - color.r, 2) +
+          Math.pow(pixel.g - color.g, 2) +
+          Math.pow(pixel.b - color.b, 2)
+        );
+        if (dist < minDist) {
+          minDist = dist;
+          nearestColorIndex = index;
+        }
+      });
+      
+      const color = palette[nearestColorIndex];
       output[i] = color.r;
       output[i + 1] = color.g;
       output[i + 2] = color.b;
       output[i + 3] = 255;
+      
+      // Store color index for this pixel
+      const pixelIndex = i / 4;
+      colorMap[pixelIndex] = nearestColorIndex;
     }
     
-    ctx.putImageData(outputData, 0, 0);
+    previewCtx.putImageData(outputData, 0, 0);
     
     // Detect edges
     const edges = detectEdges(outputData, settings.edgeThreshold);
     
-    // Draw edges on top
-    const edgeImageData = ctx.getImageData(0, 0, width, height);
-    const edgeData = edgeImageData.data;
+    // Create preview image (colorized with edges)
+    const previewImageData = previewCtx.getImageData(0, 0, width, height);
+    const previewData = previewImageData.data;
     
     for (let i = 0; i < edges.length; i++) {
       if (edges[i] > 128) {
         const idx = i * 4;
-        edgeData[idx] = 0;     // R
-        edgeData[idx + 1] = 0; // G
-        edgeData[idx + 2] = 0; // B
-        edgeData[idx + 3] = 255; // A
+        previewData[idx] = 0;     // R
+        previewData[idx + 1] = 0; // G
+        previewData[idx + 2] = 0; // B
+        previewData[idx + 3] = 255; // A
       }
     }
     
-    ctx.putImageData(edgeImageData, 0, 0);
+    previewCtx.putImageData(previewImageData, 0, 0);
     
-    // Convert canvas to image
-    const resultImage = new Image();
-    resultImage.src = canvas.toDataURL();
+    // Create paint project image (white background, black outlines, numbers)
+    // Fill with white
+    projectCtx.fillStyle = '#FFFFFF';
+    projectCtx.fillRect(0, 0, width, height);
     
-    resultImage.onload = () => {
-      resolve({
-        image: resultImage,
-        palette: palette.map((color, index) => ({
-          id: index + 1,
-          r: color.r,
-          g: color.g,
-          b: color.b,
-          hex: `#${[color.r, color.g, color.b].map(x => {
-            const hex = x.toString(16);
-            return hex.length === 1 ? '0' + hex : hex;
-          }).join('')}`
-        }))
-      });
+    // Draw black edges
+    const projectImageData = projectCtx.createImageData(width, height);
+    const projectData = projectImageData.data;
+    
+    for (let i = 0; i < edges.length; i++) {
+      if (edges[i] > 128) {
+        const idx = i * 4;
+        projectData[idx] = 0;     // R
+        projectData[idx + 1] = 0; // G
+        projectData[idx + 2] = 0; // B
+        projectData[idx + 3] = 255; // A
+      } else {
+        const idx = i * 4;
+        projectData[idx] = 255;     // R
+        projectData[idx + 1] = 255; // G
+        projectData[idx + 2] = 255; // B
+        projectData[idx + 3] = 255; // A
+      }
+    }
+    
+    projectCtx.putImageData(projectImageData, 0, 0);
+    
+    // Find region centers for number placement
+    const regions = findRegionCenters(colorMap, width, height, palette);
+    
+    // Helper function to check if a position is safe from edges
+    function isPositionSafe(x, y, edges, width, height, safeRadius) {
+      const centerX = Math.floor(x);
+      const centerY = Math.floor(y);
+      
+      // Check a small area around the position
+      for (let dy = -safeRadius; dy <= safeRadius; dy++) {
+        for (let dx = -safeRadius; dx <= safeRadius; dx++) {
+          const checkX = centerX + dx;
+          const checkY = centerY + dy;
+          
+          if (checkX < 0 || checkX >= width || checkY < 0 || checkY >= height) {
+            continue;
+          }
+          
+          const pixelIdx = checkY * width + checkX;
+          if (pixelIdx >= 0 && pixelIdx < edges.length && edges[pixelIdx] > 128) {
+            return false; // Found an edge nearby
+          }
+        }
+      }
+      return true; // Position is safe
+    }
+    
+    // Draw numbers on paint project
+    const fontSize = Math.max(12, Math.min(width, height) / 40);
+    const safeRadius = Math.max(2, fontSize / 8); // Safe distance from edges
+    projectCtx.font = `bold ${fontSize}px Arial`;
+    projectCtx.textAlign = 'center';
+    projectCtx.textBaseline = 'middle';
+    projectCtx.fillStyle = '#AAAAAA'; // Light grey color
+    
+    // Draw numbers for each region - EVERY region gets a number
+    Object.keys(regions).forEach(key => {
+      const region = regions[key];
+      const colorNumber = parseInt(key) + 1;
+      
+      if (region.pixels.length > 0) {
+        let x = region.centerX;
+        let y = region.centerY;
+        let foundGoodPosition = false;
+        
+        // First try the center
+        if (isPositionSafe(x, y, edges, width, height, safeRadius)) {
+          foundGoodPosition = true;
+        } else {
+          // Try to find a good position by searching in a spiral pattern
+          const maxRadius = Math.min(width, height) / 4;
+          const stepSize = Math.max(3, Math.min(width, height) / 100);
+          let currentRadius = stepSize;
+          let attempts = 0;
+          const maxAttempts = 100;
+          
+          while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
+            // Try points in a circle around the center
+            const pointsOnCircle = Math.max(8, Math.floor(2 * Math.PI * currentRadius / stepSize));
+            for (let i = 0; i < pointsOnCircle; i++) {
+              const angle = (i / pointsOnCircle) * Math.PI * 2;
+              const testX = region.centerX + Math.cos(angle) * currentRadius;
+              const testY = region.centerY + Math.sin(angle) * currentRadius;
+              
+              // Make sure we're still in bounds and in the same color region
+              const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
+              const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
+              const pixelIdx = boundedY * width + boundedX;
+              
+              if (pixelIdx >= 0 && pixelIdx < colorMap.length && 
+                  colorMap[pixelIdx] === parseInt(key) &&
+                  isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
+                x = boundedX;
+                y = boundedY;
+                foundGoodPosition = true;
+                break;
+              }
+            }
+            currentRadius += stepSize;
+            attempts++;
+          }
+        }
+        
+        // If we still haven't found a good position, use the center anyway
+        // but try to place it where it won't overlap with edges
+        if (!foundGoodPosition) {
+          x = region.centerX;
+          y = region.centerY;
+        }
+        
+        // Draw the number in light grey
+        projectCtx.fillText(colorNumber.toString(), x, y);
+      }
+    });
+    
+    // Convert canvases to images
+    const previewImage = new Image();
+    previewImage.src = previewCanvas.toDataURL();
+    
+    const projectImage = new Image();
+    projectImage.src = projectCanvas.toDataURL();
+    
+    let imagesLoaded = 0;
+    const checkComplete = () => {
+      imagesLoaded++;
+      if (imagesLoaded === 2) {
+        resolve({
+          previewImage: previewImage,
+          projectImage: projectImage,
+          palette: palette.map((color, index) => ({
+            id: index + 1,
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            hex: `#${[color.r, color.g, color.b].map(x => {
+              const hex = x.toString(16);
+              return hex.length === 1 ? '0' + hex : hex;
+            }).join('')}`
+          }))
+        });
+      }
     };
+    
+    previewImage.onload = checkComplete;
+    projectImage.onload = checkComplete;
   });
 }
 
