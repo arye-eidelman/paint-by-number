@@ -8,6 +8,7 @@ function App() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [debugMode, setDebugMode] = useState(false)
 
   const handleImageUpload = (event) => {
     const file = event.target.files[0]
@@ -54,10 +55,19 @@ function App() {
   const handleDownload = (imageType) => {
     if (!result) return
 
-    const image = imageType === 'preview' ? result.previewImage : result.projectImage
-    const filename = imageType === 'preview' 
-      ? 'paint-by-number-preview.png' 
-      : 'paint-by-number-project.png'
+    let image, filename
+    if (imageType === 'preview') {
+      image = result.previewImage
+      filename = 'paint-by-number-preview.png'
+    } else if (imageType === 'project') {
+      image = result.projectImage
+      filename = 'paint-by-number-project.png'
+    } else if (imageType === 'debug') {
+      image = result.debugImage
+      filename = 'paint-by-number-debug.png'
+    } else {
+      return
+    }
 
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
@@ -124,7 +134,7 @@ function App() {
           <div className="card">
             <h2>2. Choose Difficulty</h2>
             <div className="difficulty-selector">
-              {['easy', 'medium', 'hard'].map((level) => (
+              {['beginner', 'easy', 'medium', 'hard'].map((level) => (
                 <button
                   key={level}
                   className={`difficulty-btn ${difficulty === level ? 'active' : ''}`}
@@ -132,6 +142,7 @@ function App() {
                 >
                   <span className="difficulty-label">{level}</span>
                   <span className="difficulty-info">
+                    {level === 'beginner' && '5 colors'}
                     {level === 'easy' && '8 colors'}
                     {level === 'medium' && '16 colors'}
                     {level === 'hard' && '32 colors'}
@@ -142,13 +153,23 @@ function App() {
           </div>
 
           <div className="card">
-            <button
-              className="generate-btn"
-              onClick={handleGenerate}
-              disabled={!uploadedImage || loading}
-            >
-              {loading ? 'Generating...' : 'Generate Paint-by-Number'}
-            </button>
+            <div className="generate-section">
+              <button
+                className="generate-btn"
+                onClick={handleGenerate}
+                disabled={!uploadedImage || loading}
+              >
+                {loading ? 'Generating...' : 'Generate Paint-by-Number'}
+              </button>
+              <label className="debug-toggle">
+                <input
+                  type="checkbox"
+                  checked={debugMode}
+                  onChange={(e) => setDebugMode(e.target.checked)}
+                />
+                <span>Debug Mode (show regions)</span>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -202,6 +223,30 @@ function App() {
                   </button>
                 </div>
               </div>
+
+              {debugMode && result.debugImage && (
+                <div className="debug-section">
+                  <div className="image-card debug-card">
+                    <h3>Debug View - Region Visualization</h3>
+                    <p className="image-description">
+                      Each color region is shown with a distinct color to help visualize how areas are detected
+                    </p>
+                    <div className="result-image-container">
+                      <img
+                        src={result.debugImage.src}
+                        alt="Debug Region Visualization"
+                        className="result-image"
+                      />
+                    </div>
+                    <button 
+                      className="download-btn" 
+                      onClick={() => handleDownload('debug')}
+                    >
+                      Download Debug Image
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="color-palette-section">
                 <h3>Color Palette ({result.palette.length} colors)</h3>

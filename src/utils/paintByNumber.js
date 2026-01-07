@@ -8,6 +8,12 @@
  */
 export function getDifficultySettings(difficulty) {
   const settings = {
+    beginner: {
+      colorCount: 5,
+      blurRadius: 5,
+      edgeThreshold: 0.5,
+      simplify: true
+    },
     easy: {
       colorCount: 8,
       blurRadius: 3,
@@ -150,6 +156,48 @@ function detectEdges(imageData, threshold) {
       
       const magnitude = Math.sqrt(gx * gx + gy * gy);
       edges[y * width + x] = magnitude > threshold * 255 ? 255 : 0;
+    }
+  }
+  
+  return edges;
+}
+
+/**
+ * Detect edges based on region boundaries (color map changes)
+ * This ensures all region boundaries are detected even if colors are similar
+ */
+function detectRegionEdges(colorMap, width, height) {
+  const edges = new Uint8ClampedArray(width * height);
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const currentColor = colorMap[idx];
+      
+      // Check neighbors (4-connected)
+      const neighbors = [
+        { x: x - 1, y: y },     // left
+        { x: x + 1, y: y },     // right
+        { x: x, y: y - 1 },     // top
+        { x: x, y: y + 1 }      // bottom
+      ];
+      
+      let isEdge = false;
+      for (const neighbor of neighbors) {
+        if (neighbor.x >= 0 && neighbor.x < width && 
+            neighbor.y >= 0 && neighbor.y < height) {
+          const neighborIdx = neighbor.y * width + neighbor.x;
+          const neighborColor = colorMap[neighborIdx];
+          
+          // If neighbor has a different color, this is an edge
+          if (neighborColor !== undefined && neighborColor !== currentColor) {
+            isEdge = true;
+            break;
+          }
+        }
+      }
+      
+      edges[idx] = isEdge ? 255 : 0;
     }
   }
   
@@ -344,8 +392,19 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     
     previewCtx.putImageData(outputData, 0, 0);
     
-    // Detect edges
-    const edges = detectEdges(outputData, settings.edgeThreshold);
+    // Detect edges using both methods
+    // First, detect edges based on color differences (Sobel)
+    const colorEdges = detectEdges(outputData, settings.edgeThreshold);
+    
+    // Also detect edges based on region boundaries (color map changes)
+    // This ensures we catch all boundaries even if colors are similar
+    const regionEdges = detectRegionEdges(colorMap, width, height);
+    
+    // Combine both edge detections - if either method detects an edge, mark it
+    const edges = new Uint8ClampedArray(width * height);
+    for (let i = 0; i < edges.length; i++) {
+      edges[i] = (colorEdges[i] > 128 || regionEdges[i] > 128) ? 255 : 0;
+    }
     
     // Create preview image (colorized with edges)
     const previewImageData = previewCtx.getImageData(0, 0, width, height);
@@ -485,6 +544,142 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
       }
     });
     
+    // Generate debug visualization showing each region separately
+    const debugCanvas = document.createElement('canvas');
+    const debugCtx = debugCanvas.getContext('2d');
+    debugCanvas.width = width;
+    debugCanvas.height = height;
+    
+    // Create distinct colors for each region (for visualization)
+    const debugColors = palette.map((_, index) => {
+      // Generate distinct colors using HSV color space
+      const hue = (index * 360 / palette.length) % 360;
+      const saturation = 70 + (index % 3) * 10;
+      const value = 80 + (index % 2) * 15;
+      
+      // Convert HSV to RGB
+      const c = (value / 100) * (saturation / 100);
+      const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+      const m = (value / 100) - c;
+      
+      let r, g, b;
+      if (hue < 60) { r = c; g = x; b = 0; }
+      else if (hue < 120) { r = x; g = c; b = 0; }
+      else if (hue < 180) { r = 0; g = c; b = x; }
+      else if (hue < 240) { r = 0; g = x; b = c; }
+      else if (hue < 300) { r = x; g = 0; b = c; }
+      else { r = c; g = 0; b = x; }
+      
+      return {
+        r: Math.round((r + m) * 255),
+        g: Math.round((g + m) * 255),
+        b: Math.round((b + m) * 255)
+      };
+    });
+    
+    // Draw each region with its debug color
+    const debugImageData = debugCtx.createImageData(width, height);
+    const debugData = debugImageData.data;
+    
+    for (let i = 0; i < colorMap.length; i++) {
+      const colorIndex = colorMap[i];
+      if (colorIndex !== undefined && colorIndex < debugColors.length) {
+        const debugColor = debugColors[colorIndex];
+        const idx = i * 4;
+        debugData[idx] = debugColor.r;
+        debugData[idx + 1] = debugColor.g;
+        debugData[idx + 2] = debugColor.b;
+        debugData[idx + 3] = 255;
+      } else {
+        // White for unmapped pixels
+        const idx = i * 4;
+        debugData[idx] = 255;
+        debugData[idx + 1] = 255;
+        debugData[idx + 2] = 255;
+        debugData[idx + 3] = 255;
+      }
+    }
+    
+    debugCtx.putImageData(debugImageData, 0, 0);
+    
+    // Draw edges on debug image
+    for (let i = 0; i < edges.length; i++) {
+      if (edges[i] > 128) {
+        const y = Math.floor(i / width);
+        const x = i % width;
+        const idx = (y * width + x) * 4;
+        debugData[idx] = 0;     // R
+        debugData[idx + 1] = 0; // G
+        debugData[idx + 2] = 0; // B
+        debugData[idx + 3] = 255; // A
+      }
+    }
+    debugCtx.putImageData(debugImageData, 0, 0);
+    
+    // Draw region numbers on debug image
+    debugCtx.font = `bold ${fontSize}px Arial`;
+    debugCtx.textAlign = 'center';
+    debugCtx.textBaseline = 'middle';
+    debugCtx.fillStyle = '#000000';
+    debugCtx.strokeStyle = '#FFFFFF';
+    debugCtx.lineWidth = 3;
+    
+    console.log(regions);
+    Object.keys(regions).forEach(key => {
+      const region = regions[key];
+      const colorNumber = parseInt(key) + 1;
+      
+      if (region.pixels.length > 0) {
+        // Use the same position logic as the project image
+        let x = region.centerX;
+        let y = region.centerY;
+        let foundGoodPosition = false;
+        
+        if (isPositionSafe(x, y, edges, width, height, safeRadius)) {
+          foundGoodPosition = true;
+        } else {
+          const maxRadius = Math.min(width, height) / 4;
+          const stepSize = Math.max(3, Math.min(width, height) / 100);
+          let currentRadius = stepSize;
+          let attempts = 0;
+          const maxAttempts = 100;
+          
+          while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
+            const pointsOnCircle = Math.max(8, Math.floor(2 * Math.PI * currentRadius / stepSize));
+            for (let i = 0; i < pointsOnCircle; i++) {
+              const angle = (i / pointsOnCircle) * Math.PI * 2;
+              const testX = region.centerX + Math.cos(angle) * currentRadius;
+              const testY = region.centerY + Math.sin(angle) * currentRadius;
+              
+              const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
+              const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
+              const pixelIdx = boundedY * width + boundedX;
+              
+              if (pixelIdx >= 0 && pixelIdx < colorMap.length && 
+                  colorMap[pixelIdx] === parseInt(key) &&
+                  isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
+                x = boundedX;
+                y = boundedY;
+                foundGoodPosition = true;
+                break;
+              }
+            }
+            currentRadius += stepSize;
+            attempts++;
+          }
+        }
+        
+        if (!foundGoodPosition) {
+          x = region.centerX;
+          y = region.centerY;
+        }
+        
+        // Draw number with white outline for visibility
+        debugCtx.strokeText(colorNumber.toString(), x, y);
+        debugCtx.fillText(colorNumber.toString(), x, y);
+      }
+    });
+    
     // Convert canvases to images
     const previewImage = new Image();
     previewImage.src = previewCanvas.toDataURL();
@@ -492,13 +687,17 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     const projectImage = new Image();
     projectImage.src = projectCanvas.toDataURL();
     
+    const debugImage = new Image();
+    debugImage.src = debugCanvas.toDataURL();
+    
     let imagesLoaded = 0;
     const checkComplete = () => {
       imagesLoaded++;
-      if (imagesLoaded === 2) {
+      if (imagesLoaded === 3) {
         resolve({
           previewImage: previewImage,
           projectImage: projectImage,
+          debugImage: debugImage,
           palette: palette.map((color, index) => ({
             id: index + 1,
             r: color.r,
@@ -515,6 +714,7 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     
     previewImage.onload = checkComplete;
     projectImage.onload = checkComplete;
+    debugImage.onload = checkComplete;
   });
 }
 
