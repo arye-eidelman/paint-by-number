@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import './App.css'
-import { generatePaintByNumber } from './utils/paintByNumber'
+import { generatePaintByNumber, DIFFICULTY_SETTINGS } from './utils/paintByNumber'
 
 function App() {
   const [uploadedImage, setUploadedImage] = useState(null)
@@ -9,6 +9,23 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [debugMode, setDebugMode] = useState(false)
+  
+  // Debug mode parameters
+  const [debugColorCount, setDebugColorCount] = useState(16)
+  const [debugBlurRadius, setDebugBlurRadius] = useState(2)
+  const [debugEdgeThreshold, setDebugEdgeThreshold] = useState(0.2)
+  const [debugSimplify, setDebugSimplify] = useState(false)
+  
+  // Update debug sliders when difficulty changes
+  useEffect(() => {
+    if (difficulty && DIFFICULTY_SETTINGS[difficulty]) {
+      const settings = DIFFICULTY_SETTINGS[difficulty]
+      setDebugColorCount(settings.colorCount)
+      setDebugBlurRadius(settings.blurRadius)
+      setDebugEdgeThreshold(settings.edgeThreshold)
+      setDebugSimplify(settings.simplify)
+    }
+  }, [difficulty])
 
   const handleImageUpload = (event) => {
     const file = event.target.files[0]
@@ -42,7 +59,18 @@ function App() {
     setError(null)
 
     try {
-      const paintByNumber = await generatePaintByNumber(uploadedImage, difficulty)
+      // If debug mode is on, use slider values instead of difficulty preset
+      let customSettings = null
+      if (debugMode) {
+        customSettings = {
+          colorCount: debugColorCount,
+          blurRadius: debugBlurRadius,
+          edgeThreshold: debugEdgeThreshold,
+          simplify: debugSimplify
+        }
+      }
+      
+      const paintByNumber = await generatePaintByNumber(uploadedImage, difficulty, customSettings)
       setResult(paintByNumber)
     } catch (err) {
       setError('Failed to generate paint-by-number. Please try again.')
@@ -86,6 +114,14 @@ function App() {
       <header className="header">
         <h1>🎨 Paint by Number Generator</h1>
         <p>Upload an image and create your own paint-by-number project!</p>
+        <label className="debug-toggle-header">
+          <input
+            type="checkbox"
+            checked={debugMode}
+            onChange={(e) => setDebugMode(e.target.checked)}
+          />
+          <span>Debug Mode</span>
+        </label>
       </header>
 
       <div className="container">
@@ -150,26 +186,75 @@ function App() {
                 </button>
               ))}
             </div>
+            
+            {debugMode && (
+              <div className="debug-controls">
+                <div className="debug-slider-group">
+                  <label className="debug-slider-label">
+                    <span>Color Count: {debugColorCount}</span>
+                    <input
+                      type="range"
+                      min="3"
+                      max="64"
+                      value={debugColorCount}
+                      onChange={(e) => setDebugColorCount(parseInt(e.target.value))}
+                      className="debug-slider"
+                    />
+                  </label>
+                </div>
+                
+                <div className="debug-slider-group">
+                  <label className="debug-slider-label">
+                    <span>Blur Radius: {debugBlurRadius}</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="10"
+                      value={debugBlurRadius}
+                      onChange={(e) => setDebugBlurRadius(parseInt(e.target.value))}
+                      className="debug-slider"
+                    />
+                  </label>
+                </div>
+                
+                <div className="debug-slider-group">
+                  <label className="debug-slider-label">
+                    <span>Edge Threshold: {debugEdgeThreshold.toFixed(2)}</span>
+                    <input
+                      type="range"
+                      min="0.05"
+                      max="0.5"
+                      step="0.01"
+                      value={debugEdgeThreshold}
+                      onChange={(e) => setDebugEdgeThreshold(parseFloat(e.target.value))}
+                      className="debug-slider"
+                    />
+                  </label>
+                </div>
+                
+                <div className="debug-toggle-group">
+                  <label className="debug-toggle-label">
+                    <input
+                      type="checkbox"
+                      checked={debugSimplify}
+                      onChange={(e) => setDebugSimplify(e.target.checked)}
+                      className="debug-checkbox"
+                    />
+                    <span>Simplify</span>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="card">
-            <div className="generate-section">
-              <button
-                className="generate-btn"
-                onClick={handleGenerate}
-                disabled={!uploadedImage || loading}
-              >
-                {loading ? 'Generating...' : 'Generate Paint-by-Number'}
-              </button>
-              <label className="debug-toggle">
-                <input
-                  type="checkbox"
-                  checked={debugMode}
-                  onChange={(e) => setDebugMode(e.target.checked)}
-                />
-                <span>Debug Mode (show regions)</span>
-              </label>
-            </div>
+            <button
+              className="generate-btn"
+              onClick={handleGenerate}
+              disabled={!uploadedImage || loading}
+            >
+              {loading ? 'Generating...' : 'Generate Paint-by-Number'}
+            </button>
           </div>
         </div>
 
@@ -261,7 +346,7 @@ function App() {
                         style={{ backgroundColor: color.hex }}
                       />
                       <div className="color-info">
-                        <span className="color-number">Color #{color.id}</span>
+                        <span className="color-number">Color #{color.number}</span>
                         <span className="color-hex">{color.hex}</span>
                         <span className="color-rgb">
                           RGB({color.r}, {color.g}, {color.b})

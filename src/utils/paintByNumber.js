@@ -3,37 +3,44 @@
  * Converts an image to a paint-by-number pattern
  */
 
+// Export difficulty settings for use in UI
+export const DIFFICULTY_SETTINGS = {
+  beginner: {
+    colorCount: 5,
+    blurRadius: 5,
+    edgeThreshold: 0.5,
+    simplify: true
+  },
+  easy: {
+    colorCount: 8,
+    blurRadius: 3,
+    edgeThreshold: 0.15,
+    simplify: true
+  },
+  medium: {
+    colorCount: 16,
+    blurRadius: 2,
+    edgeThreshold: 0.2,
+    simplify: false
+  },
+  hard: {
+    colorCount: 32,
+    blurRadius: 1,
+    edgeThreshold: 0.25,
+    simplify: false
+  }
+};
+
 /**
  * Get difficulty settings based on level
  */
-export function getDifficultySettings(difficulty) {
-  const settings = {
-    beginner: {
-      colorCount: 5,
-      blurRadius: 5,
-      edgeThreshold: 0.5,
-      simplify: true
-    },
-    easy: {
-      colorCount: 8,
-      blurRadius: 3,
-      edgeThreshold: 0.15,
-      simplify: true
-    },
-    medium: {
-      colorCount: 16,
-      blurRadius: 2,
-      edgeThreshold: 0.2,
-      simplify: false
-    },
-    hard: {
-      colorCount: 32,
-      blurRadius: 1,
-      edgeThreshold: 0.25,
-      simplify: false
-    }
-  };
-  return settings[difficulty] || settings.medium;
+export function getDifficultySettings(difficulty, customSettings = null) {
+  // If custom settings provided (debug mode), use those
+  if (customSettings) {
+    return customSettings;
+  }
+  
+  return DIFFICULTY_SETTINGS[difficulty] || DIFFICULTY_SETTINGS.medium;
 }
 
 /**
@@ -273,51 +280,97 @@ function mapToPalette(pixel, palette) {
 }
 
 /**
- * Find region centers for number placement
+ * Find connected components using flood fill
  */
-function findRegionCenters(colorMap, width, height, palette) {
-  const regions = {};
+function findConnectedComponents(colorMap, width, height, targetColor) {
+  const visited = new Set();
+  const components = [];
   
-  // Initialize regions
-  palette.forEach((_, index) => {
-    regions[index] = {
-      pixels: [],
-      centerX: 0,
-      centerY: 0
-    };
-  });
-  
-  // Collect all pixels for each color
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
-      const colorIndex = colorMap[idx];
-      if (colorIndex !== undefined) {
-        regions[colorIndex].pixels.push({ x, y });
+      
+      // Skip if already visited or not the target color
+      if (visited.has(idx) || colorMap[idx] !== targetColor) {
+        continue;
+      }
+      
+      // Found a new component, flood fill it
+      const component = [];
+      const stack = [{ x, y }];
+      
+      while (stack.length > 0) {
+        const { x: cx, y: cy } = stack.pop();
+        const cidx = cy * width + cx;
+        
+        // Skip if out of bounds, already visited, or wrong color
+        if (cx < 0 || cx >= width || cy < 0 || cy >= height ||
+            visited.has(cidx) || colorMap[cidx] !== targetColor) {
+          continue;
+        }
+        
+        visited.add(cidx);
+        component.push({ x: cx, y: cy });
+        
+        // Add neighbors (4-connected)
+        stack.push(
+          { x: cx - 1, y: cy },
+          { x: cx + 1, y: cy },
+          { x: cx, y: cy - 1 },
+          { x: cx, y: cy + 1 }
+        );
+      }
+      
+      if (component.length > 0) {
+        components.push(component);
       }
     }
   }
   
-  // Calculate centers for each region
-  Object.keys(regions).forEach(key => {
-    const region = regions[key];
-    if (region.pixels.length > 0) {
-      const sumX = region.pixels.reduce((sum, p) => sum + p.x, 0);
-      const sumY = region.pixels.reduce((sum, p) => sum + p.y, 0);
-      region.centerX = Math.round(sumX / region.pixels.length);
-      region.centerY = Math.round(sumY / region.pixels.length);
-    }
+  return components;
+}
+
+/**
+ * Find all disconnected regions for each color
+ * Each color gets one number, and that number is printed in all disconnected areas
+ */
+function findDisconnectedRegions(colorMap, width, height, palette) {
+  const allRegions = [];
+  
+  // For each color in the palette, find all disconnected regions
+  palette.forEach((color, colorIndex) => {
+    const colorNumber = colorIndex + 1; // Color number (1, 2, 3, etc.)
+    const components = findConnectedComponents(colorMap, width, height, colorIndex);
+    
+    // Each disconnected component gets the same color number
+    components.forEach(component => {
+      // Calculate center of this component
+      const sumX = component.reduce((sum, p) => sum + p.x, 0);
+      const sumY = component.reduce((sum, p) => sum + p.y, 0);
+      const centerX = Math.round(sumX / component.length);
+      const centerY = Math.round(sumY / component.length);
+      
+      allRegions.push({
+        colorIndex: colorIndex,
+        number: colorNumber, // Same number for all regions of this color
+        pixels: component,
+        centerX: centerX,
+        centerY: centerY
+      });
+    });
   });
   
-  return regions;
+  return {
+    regions: allRegions
+  };
 }
 
 /**
  * Generate paint-by-number image
  */
-export function generatePaintByNumber(image, difficulty = 'medium') {
+export function generatePaintByNumber(image, difficulty = 'medium', customSettings = null) {
   return new Promise((resolve) => {
-    const settings = getDifficultySettings(difficulty);
+    const settings = getDifficultySettings(difficulty, customSettings);
     const previewCanvas = document.createElement('canvas');
     const projectCanvas = document.createElement('canvas');
     const previewCtx = previewCanvas.getContext('2d');
@@ -449,8 +502,8 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     
     projectCtx.putImageData(projectImageData, 0, 0);
     
-    // Find region centers for number placement
-    const regions = findRegionCenters(colorMap, width, height, palette);
+    // Find all disconnected regions for each color
+    const { regions } = findDisconnectedRegions(colorMap, width, height, palette);
     
     // Helper function to check if a position is safe from edges
     function isPositionSafe(x, y, edges, width, height, safeRadius) {
@@ -484,11 +537,8 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     projectCtx.textBaseline = 'middle';
     projectCtx.fillStyle = '#AAAAAA'; // Light grey color
     
-    // Draw numbers for each region - EVERY region gets a number
-    Object.keys(regions).forEach(key => {
-      const region = regions[key];
-      const colorNumber = parseInt(key) + 1;
-      
+    // Draw numbers for each disconnected region - EVERY region gets its own number
+    regions.forEach(region => {
       if (region.pixels.length > 0) {
         let x = region.centerX;
         let y = region.centerY;
@@ -513,14 +563,15 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
               const testX = region.centerX + Math.cos(angle) * currentRadius;
               const testY = region.centerY + Math.sin(angle) * currentRadius;
               
-              // Make sure we're still in bounds and in the same color region
+              // Make sure we're still in bounds and in the same region
               const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
               const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
               const pixelIdx = boundedY * width + boundedX;
               
-              if (pixelIdx >= 0 && pixelIdx < colorMap.length && 
-                  colorMap[pixelIdx] === parseInt(key) &&
-                  isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
+              // Check if this pixel belongs to this specific region
+              const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
+              
+              if (isInRegion && isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
                 x = boundedX;
                 y = boundedY;
                 foundGoodPosition = true;
@@ -533,14 +584,13 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
         }
         
         // If we still haven't found a good position, use the center anyway
-        // but try to place it where it won't overlap with edges
         if (!foundGoodPosition) {
           x = region.centerX;
           y = region.centerY;
         }
         
         // Draw the number in light grey
-        projectCtx.fillText(colorNumber.toString(), x, y);
+        projectCtx.fillText(region.number.toString(), x, y);
       }
     });
     
@@ -550,10 +600,10 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     debugCanvas.width = width;
     debugCanvas.height = height;
     
-    // Create distinct colors for each region (for visualization)
-    const debugColors = palette.map((_, index) => {
+    // Create distinct colors for each disconnected region (for visualization)
+    const debugColors = regions.map((region, index) => {
       // Generate distinct colors using HSV color space
-      const hue = (index * 360 / palette.length) % 360;
+      const hue = (index * 360 / regions.length) % 360;
       const saturation = 70 + (index % 3) * 10;
       const value = 80 + (index % 2) * 15;
       
@@ -577,14 +627,23 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
       };
     });
     
-    // Draw each region with its debug color
+    // Create a map from pixel to region index for quick lookup
+    const pixelToRegion = new Array(width * height).fill(-1);
+    regions.forEach((region, regionIndex) => {
+      region.pixels.forEach(pixel => {
+        const idx = pixel.y * width + pixel.x;
+        pixelToRegion[idx] = regionIndex;
+      });
+    });
+    
+    // Draw each disconnected region with its debug color
     const debugImageData = debugCtx.createImageData(width, height);
     const debugData = debugImageData.data;
     
-    for (let i = 0; i < colorMap.length; i++) {
-      const colorIndex = colorMap[i];
-      if (colorIndex !== undefined && colorIndex < debugColors.length) {
-        const debugColor = debugColors[colorIndex];
+    for (let i = 0; i < pixelToRegion.length; i++) {
+      const regionIndex = pixelToRegion[i];
+      if (regionIndex >= 0 && regionIndex < debugColors.length) {
+        const debugColor = debugColors[regionIndex];
         const idx = i * 4;
         debugData[idx] = debugColor.r;
         debugData[idx + 1] = debugColor.g;
@@ -624,11 +683,7 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
     debugCtx.strokeStyle = '#FFFFFF';
     debugCtx.lineWidth = 3;
     
-    console.log(regions);
-    Object.keys(regions).forEach(key => {
-      const region = regions[key];
-      const colorNumber = parseInt(key) + 1;
-      
+    regions.forEach(region => {
       if (region.pixels.length > 0) {
         // Use the same position logic as the project image
         let x = region.centerX;
@@ -653,11 +708,11 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
               
               const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
               const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
-              const pixelIdx = boundedY * width + boundedX;
               
-              if (pixelIdx >= 0 && pixelIdx < colorMap.length && 
-                  colorMap[pixelIdx] === parseInt(key) &&
-                  isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
+              // Check if this pixel belongs to this specific region
+              const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
+              
+              if (isInRegion && isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
                 x = boundedX;
                 y = boundedY;
                 foundGoodPosition = true;
@@ -675,8 +730,8 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
         }
         
         // Draw number with white outline for visibility
-        debugCtx.strokeText(colorNumber.toString(), x, y);
-        debugCtx.fillText(colorNumber.toString(), x, y);
+        debugCtx.strokeText(region.number.toString(), x, y);
+        debugCtx.fillText(region.number.toString(), x, y);
       }
     });
     
@@ -700,6 +755,7 @@ export function generatePaintByNumber(image, difficulty = 'medium') {
           debugImage: debugImage,
           palette: palette.map((color, index) => ({
             id: index + 1,
+            number: index + 1, // Single number for this color
             r: color.r,
             g: color.g,
             b: color.b,
