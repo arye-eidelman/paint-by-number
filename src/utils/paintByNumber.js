@@ -1,33 +1,37 @@
 /**
  * Paint-by-Number Generator
- * Converts an image to a paint-by-number pattern
+ * Converts an image to a paint-by-number pattern optimized for painting
  */
 
 // Export difficulty settings for use in UI
 export const DIFFICULTY_SETTINGS = {
   beginner: {
     colorCount: 5,
-    blurRadius: 5,
-    edgeThreshold: 0.5,
-    simplify: true
+    blurRadius: 8,
+    edgeThreshold: 0.4,
+    minRegionSize: 300,
+    minRegionWidth: 15  // Minimum width/height in pixels
   },
   easy: {
     colorCount: 8,
-    blurRadius: 3,
-    edgeThreshold: 0.15,
-    simplify: true
+    blurRadius: 6,
+    edgeThreshold: 0.3,
+    minRegionSize: 150,
+    minRegionWidth: 12
   },
   medium: {
     colorCount: 16,
-    blurRadius: 2,
-    edgeThreshold: 0.2,
-    simplify: false
+    blurRadius: 4,
+    edgeThreshold: 0.25,
+    minRegionSize: 80,
+    minRegionWidth: 8
   },
   hard: {
     colorCount: 32,
-    blurRadius: 1,
-    edgeThreshold: 0.25,
-    simplify: false
+    blurRadius: 2,
+    edgeThreshold: 0.2,
+    minRegionSize: 40,
+    minRegionWidth: 5
   }
 };
 
@@ -35,36 +39,88 @@ export const DIFFICULTY_SETTINGS = {
  * Get difficulty settings based on level
  */
 export function getDifficultySettings(difficulty, customSettings = null) {
-  // If custom settings provided (debug mode), use those
   if (customSettings) {
     return customSettings;
   }
-  
   return DIFFICULTY_SETTINGS[difficulty] || DIFFICULTY_SETTINGS.medium;
 }
 
 /**
- * Quantize colors using median cut algorithm
+ * Apply strong blur to create larger, more paintable regions
+ */
+function applyStrongBlur(imageData, radius) {
+  const width = imageData.width;
+  const height = imageData.height;
+  const data = imageData.data;
+  const blurred = new ImageData(width, height);
+  const blurredData = blurred.data;
+  
+  // Multiple passes for stronger blur effect
+  const passes = Math.ceil(radius / 3);
+  
+  let currentData = new Uint8ClampedArray(data);
+  
+  for (let pass = 0; pass < passes; pass++) {
+    const passData = new Uint8ClampedArray(width * height * 4);
+    
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        let count = 0;
+        
+        const blurSize = Math.floor(radius / passes);
+        for (let dy = -blurSize; dy <= blurSize; dy++) {
+          for (let dx = -blurSize; dx <= blurSize; dx++) {
+            const ny = y + dy;
+            const nx = x + dx;
+            
+            if (ny >= 0 && ny < height && nx >= 0 && nx < width) {
+              const idx = (ny * width + nx) * 4;
+              r += currentData[idx];
+              g += currentData[idx + 1];
+              b += currentData[idx + 2];
+              a += currentData[idx + 3];
+              count++;
+            }
+          }
+        }
+        
+        const idx = (y * width + x) * 4;
+        passData[idx] = r / count;
+        passData[idx + 1] = g / count;
+        passData[idx + 2] = b / count;
+        passData[idx + 3] = a / count;
+      }
+    }
+    
+    currentData = passData;
+  }
+  
+  blurredData.set(currentData);
+  return blurred;
+}
+
+/**
+ * Quantize colors using k-means clustering
  */
 function quantizeColors(imageData, colorCount) {
   const pixels = [];
   const data = imageData.data;
   
-  // Sample pixels (every 4th pixel for performance)
-  for (let i = 0; i < data.length; i += 16) {
+  // Sample pixels (every 8th pixel for performance)
+  for (let i = 0; i < data.length; i += 32) {
     pixels.push({
       r: data[i],
       g: data[i + 1],
-      b: data[i + 2],
-      a: data[i + 3]
+      b: data[i + 2]
     });
   }
   
-  // Simple k-means clustering
+  // K-means clustering
   const clusters = [];
   const clusterColors = [];
   
-  // Initialize cluster centers randomly
+  // Initialize cluster centers
   for (let i = 0; i < colorCount; i++) {
     const randomPixel = pixels[Math.floor(Math.random() * pixels.length)];
     clusterColors.push({
@@ -75,8 +131,8 @@ function quantizeColors(imageData, colorCount) {
     });
   }
   
-  // K-means iteration
-  for (let iter = 0; iter < 10; iter++) {
+  // K-means iteration (more iterations for better results)
+  for (let iter = 0; iter < 15; iter++) {
     clusters.forEach(c => c.length = 0);
     clusters.length = colorCount;
     for (let i = 0; i < colorCount; i++) {
@@ -121,7 +177,6 @@ function quantizeColors(imageData, colorCount) {
     });
   }
   
-  // Sort by frequency and return
   return clusterColors
     .filter(c => c.count > 0)
     .sort((a, b) => b.count - a.count)
@@ -129,158 +184,76 @@ function quantizeColors(imageData, colorCount) {
 }
 
 /**
- * Apply edge detection using Sobel operator
+ * Remove thin regions using morphological operations
  */
-function detectEdges(imageData, threshold) {
-  const width = imageData.width;
-  const height = imageData.height;
-  const data = imageData.data;
-  const edges = new Uint8ClampedArray(width * height);
-  
-  // Convert to grayscale first
-  const gray = new Uint8ClampedArray(width * height);
-  for (let i = 0; i < data.length; i += 4) {
-    const idx = i / 4;
-    gray[idx] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-  }
-  
-  // Sobel operator
-  const sobelX = [-1, 0, 1, -2, 0, 2, -1, 0, 1];
-  const sobelY = [-1, -2, -1, 0, 0, 0, 1, 2, 1];
-  
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      let gx = 0, gy = 0;
-      
-      for (let ky = -1; ky <= 1; ky++) {
-        for (let kx = -1; kx <= 1; kx++) {
-          const idx = ((y + ky) * width + (x + kx));
-          const kernelIdx = (ky + 1) * 3 + (kx + 1);
-          gx += gray[idx] * sobelX[kernelIdx];
-          gy += gray[idx] * sobelY[kernelIdx];
-        }
-      }
-      
-      const magnitude = Math.sqrt(gx * gx + gy * gy);
-      edges[y * width + x] = magnitude > threshold * 255 ? 255 : 0;
-    }
-  }
-  
-  return edges;
-}
-
-/**
- * Detect edges based on region boundaries (color map changes)
- * This ensures all region boundaries are detected even if colors are similar
- */
-function detectRegionEdges(colorMap, width, height) {
-  const edges = new Uint8ClampedArray(width * height);
+function removeThinRegions(colorMap, width, height, minWidth) {
+  const newColorMap = new Array(width * height);
   
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
       const currentColor = colorMap[idx];
       
-      // Check neighbors (4-connected)
-      const neighbors = [
-        { x: x - 1, y: y },     // left
-        { x: x + 1, y: y },     // right
-        { x: x, y: y - 1 },     // top
-        { x: x, y: y + 1 }      // bottom
-      ];
-      
-      let isEdge = false;
-      for (const neighbor of neighbors) {
-        if (neighbor.x >= 0 && neighbor.x < width && 
-            neighbor.y >= 0 && neighbor.y < height) {
-          const neighborIdx = neighbor.y * width + neighbor.x;
-          const neighborColor = colorMap[neighborIdx];
-          
-          // If neighbor has a different color, this is an edge
-          if (neighborColor !== undefined && neighborColor !== currentColor) {
-            isEdge = true;
-            break;
-          }
-        }
+      // Check horizontal thickness
+      let horizontalThickness = 1;
+      for (let dx = 1; x + dx < width && colorMap[(y * width + x + dx)] === currentColor; dx++) {
+        horizontalThickness++;
+      }
+      for (let dx = -1; x + dx >= 0 && colorMap[(y * width + x + dx)] === currentColor; dx--) {
+        horizontalThickness++;
       }
       
-      edges[idx] = isEdge ? 255 : 0;
+      // Check vertical thickness
+      let verticalThickness = 1;
+      for (let dy = 1; y + dy < height && colorMap[((y + dy) * width + x)] === currentColor; dy++) {
+        verticalThickness++;
+      }
+      for (let dy = -1; y + dy >= 0 && colorMap[((y + dy) * width + x)] === currentColor; dy--) {
+        verticalThickness++;
+      }
+      
+      // If region is too thin, reassign to most common neighbor
+      if (horizontalThickness < minWidth && verticalThickness < minWidth) {
+        const neighbors = [
+          { x: x - 1, y: y },
+          { x: x + 1, y: y },
+          { x: x, y: y - 1 },
+          { x: x, y: y + 1 }
+        ];
+        
+        const neighborColors = new Map();
+        neighbors.forEach(neighbor => {
+          if (neighbor.x >= 0 && neighbor.x < width && 
+              neighbor.y >= 0 && neighbor.y < height) {
+            const nIdx = neighbor.y * width + neighbor.x;
+            const color = colorMap[nIdx];
+            if (color !== undefined && color !== currentColor) {
+              neighborColors.set(color, (neighborColors.get(color) || 0) + 1);
+            }
+          }
+        });
+        
+        let mostCommonColor = currentColor;
+        let maxCount = 0;
+        neighborColors.forEach((count, color) => {
+          if (count > maxCount) {
+            maxCount = count;
+            mostCommonColor = color;
+          }
+        });
+        
+        newColorMap[idx] = mostCommonColor;
+      } else {
+        newColorMap[idx] = currentColor;
+      }
     }
   }
   
-  return edges;
+  return newColorMap;
 }
 
 /**
- * Apply Gaussian blur
- */
-function applyBlur(imageData, radius) {
-  const width = imageData.width;
-  const height = imageData.height;
-  const data = imageData.data;
-  const blurred = new ImageData(width, height);
-  const blurredData = blurred.data;
-  
-  // Simple box blur
-  const size = radius * 2 + 1;
-  const area = size * size;
-  
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let r = 0, g = 0, b = 0, a = 0;
-      let count = 0;
-      
-      for (let dy = -radius; dy <= radius; dy++) {
-        for (let dx = -radius; dx <= radius; dx++) {
-          const ny = y + dy;
-          const nx = x + dx;
-          
-          if (ny >= 0 && ny < height && nx >= 0 && nx < width) {
-            const idx = (ny * width + nx) * 4;
-            r += data[idx];
-            g += data[idx + 1];
-            b += data[idx + 2];
-            a += data[idx + 3];
-            count++;
-          }
-        }
-      }
-      
-      const idx = (y * width + x) * 4;
-      blurredData[idx] = r / count;
-      blurredData[idx + 1] = g / count;
-      blurredData[idx + 2] = b / count;
-      blurredData[idx + 3] = a / count;
-    }
-  }
-  
-  return blurred;
-}
-
-/**
- * Map pixel to nearest color in palette
- */
-function mapToPalette(pixel, palette) {
-  let minDist = Infinity;
-  let nearestColor = palette[0];
-  
-  palette.forEach(color => {
-    const dist = Math.sqrt(
-      Math.pow(pixel.r - color.r, 2) +
-      Math.pow(pixel.g - color.g, 2) +
-      Math.pow(pixel.b - color.b, 2)
-    );
-    if (dist < minDist) {
-      minDist = dist;
-      nearestColor = color;
-    }
-  });
-  
-  return nearestColor;
-}
-
-/**
- * Find connected components using flood fill
+ * Find connected components
  */
 function findConnectedComponents(colorMap, width, height, targetColor) {
   const visited = new Set();
@@ -290,12 +263,10 @@ function findConnectedComponents(colorMap, width, height, targetColor) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
       
-      // Skip if already visited or not the target color
       if (visited.has(idx) || colorMap[idx] !== targetColor) {
         continue;
       }
       
-      // Found a new component, flood fill it
       const component = [];
       const stack = [{ x, y }];
       
@@ -303,7 +274,6 @@ function findConnectedComponents(colorMap, width, height, targetColor) {
         const { x: cx, y: cy } = stack.pop();
         const cidx = cy * width + cx;
         
-        // Skip if out of bounds, already visited, or wrong color
         if (cx < 0 || cx >= width || cy < 0 || cy >= height ||
             visited.has(cidx) || colorMap[cidx] !== targetColor) {
           continue;
@@ -312,7 +282,6 @@ function findConnectedComponents(colorMap, width, height, targetColor) {
         visited.add(cidx);
         component.push({ x: cx, y: cy });
         
-        // Add neighbors (4-connected)
         stack.push(
           { x: cx - 1, y: cy },
           { x: cx + 1, y: cy },
@@ -331,38 +300,148 @@ function findConnectedComponents(colorMap, width, height, targetColor) {
 }
 
 /**
- * Find all disconnected regions for each color
- * Each color gets one number, and that number is printed in all disconnected areas
+ * Merge small regions into nearby larger regions
  */
-function findDisconnectedRegions(colorMap, width, height, palette) {
+function mergeSmallRegions(colorMap, width, height, palette, minRegionSize) {
+  let changed = true;
+  let iterations = 0;
+  const maxIterations = 10;
+  
+  while (changed && iterations < maxIterations) {
+    changed = false;
+    iterations++;
+    
+    // Find all regions
+    const allRegions = [];
+    palette.forEach((color, colorIndex) => {
+      const components = findConnectedComponents(colorMap, width, height, colorIndex);
+      components.forEach(component => {
+        allRegions.push({
+          colorIndex,
+          pixels: component
+        });
+      });
+    });
+    
+    // Find small regions and merge them
+    const smallRegions = allRegions.filter(r => r.pixels.length < minRegionSize);
+    
+    smallRegions.forEach(region => {
+      // Find the most common neighboring color
+      const neighborColors = new Map();
+      
+      region.pixels.forEach(pixel => {
+        const neighbors = [
+          { x: pixel.x - 1, y: pixel.y },
+          { x: pixel.x + 1, y: pixel.y },
+          { x: pixel.x, y: pixel.y - 1 },
+          { x: pixel.x, y: pixel.y + 1 }
+        ];
+        
+        neighbors.forEach(neighbor => {
+          if (neighbor.x >= 0 && neighbor.x < width && 
+              neighbor.y >= 0 && neighbor.y < height) {
+            const nIdx = neighbor.y * width + neighbor.x;
+            const color = colorMap[nIdx];
+            if (color !== undefined && color !== region.colorIndex) {
+              neighborColors.set(color, (neighborColors.get(color) || 0) + 1);
+            }
+          }
+        });
+      });
+      
+      // Reassign to most common neighbor
+      let mostCommonColor = region.colorIndex;
+      let maxCount = 0;
+      neighborColors.forEach((count, color) => {
+        if (count > maxCount) {
+          maxCount = count;
+          mostCommonColor = color;
+        }
+      });
+      
+      // Reassign pixels
+      if (mostCommonColor !== region.colorIndex) {
+        region.pixels.forEach(pixel => {
+          const idx = pixel.y * width + pixel.x;
+          colorMap[idx] = mostCommonColor;
+        });
+        changed = true;
+      }
+    });
+  }
+  
+  return colorMap;
+}
+
+/**
+ * Detect edges between regions
+ */
+function detectRegionEdges(colorMap, width, height) {
+  const edges = new Uint8ClampedArray(width * height);
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const currentColor = colorMap[idx];
+      
+      const neighbors = [
+        { x: x - 1, y: y },
+        { x: x + 1, y: y },
+        { x: x, y: y - 1 },
+        { x: x, y: y + 1 }
+      ];
+      
+      let isEdge = false;
+      for (const neighbor of neighbors) {
+        if (neighbor.x >= 0 && neighbor.x < width && 
+            neighbor.y >= 0 && neighbor.y < height) {
+          const neighborIdx = neighbor.y * width + neighbor.x;
+          const neighborColor = colorMap[neighborIdx];
+          
+          if (neighborColor !== undefined && neighborColor !== currentColor) {
+            isEdge = true;
+            break;
+          }
+        }
+      }
+      
+      edges[idx] = isEdge ? 255 : 0;
+    }
+  }
+  
+  return edges;
+}
+
+/**
+ * Find all regions for each color
+ */
+function findAllRegions(colorMap, width, height, palette, minRegionSize) {
   const allRegions = [];
   
-  // For each color in the palette, find all disconnected regions
   palette.forEach((color, colorIndex) => {
-    const colorNumber = colorIndex + 1; // Color number (1, 2, 3, etc.)
+    const colorNumber = colorIndex + 1;
     const components = findConnectedComponents(colorMap, width, height, colorIndex);
     
-    // Each disconnected component gets the same color number
     components.forEach(component => {
-      // Calculate center of this component
-      const sumX = component.reduce((sum, p) => sum + p.x, 0);
-      const sumY = component.reduce((sum, p) => sum + p.y, 0);
-      const centerX = Math.round(sumX / component.length);
-      const centerY = Math.round(sumY / component.length);
-      
-      allRegions.push({
-        colorIndex: colorIndex,
-        number: colorNumber, // Same number for all regions of this color
-        pixels: component,
-        centerX: centerX,
-        centerY: centerY
-      });
+      if (component.length >= minRegionSize) {
+        const sumX = component.reduce((sum, p) => sum + p.x, 0);
+        const sumY = component.reduce((sum, p) => sum + p.y, 0);
+        const centerX = Math.round(sumX / component.length);
+        const centerY = Math.round(sumY / component.length);
+        
+        allRegions.push({
+          colorIndex,
+          number: colorNumber,
+          pixels: component,
+          centerX,
+          centerY
+        });
+      }
     });
   });
   
-  return {
-    regions: allRegions
-  };
+  return allRegions;
 }
 
 /**
@@ -373,10 +452,12 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
     const settings = getDifficultySettings(difficulty, customSettings);
     const previewCanvas = document.createElement('canvas');
     const projectCanvas = document.createElement('canvas');
+    const debugCanvas = document.createElement('canvas');
     const previewCtx = previewCanvas.getContext('2d');
     const projectCtx = projectCanvas.getContext('2d');
+    const debugCtx = debugCanvas.getContext('2d');
     
-    // Set canvas size (max 800px for performance)
+    // Set canvas size
     const maxSize = 800;
     let width = image.width;
     let height = image.height;
@@ -391,24 +472,24 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
     previewCanvas.height = height;
     projectCanvas.width = width;
     projectCanvas.height = height;
+    debugCanvas.width = width;
+    debugCanvas.height = height;
     
-    // Draw image to canvas
+    // Draw and process image
     previewCtx.drawImage(image, 0, 0, width, height);
     let imageData = previewCtx.getImageData(0, 0, width, height);
     
-    // Apply blur if needed
+    // Apply strong blur for larger regions
     if (settings.blurRadius > 0) {
-      imageData = applyBlur(imageData, settings.blurRadius);
+      imageData = applyStrongBlur(imageData, settings.blurRadius);
     }
     
     // Quantize colors
     const palette = quantizeColors(imageData, settings.colorCount);
     
-    // Map pixels to palette and create color map
+    // Map pixels to palette
     const data = imageData.data;
-    const outputData = new ImageData(width, height);
-    const output = outputData.data;
-    const colorMap = new Array(width * height);
+    let colorMap = new Array(width * height);
     
     for (let i = 0; i < data.length; i += 4) {
       const pixel = {
@@ -417,7 +498,6 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
         b: data[i + 2]
       };
       
-      // Find nearest color in palette
       let minDist = Infinity;
       let nearestColorIndex = 0;
       palette.forEach((color, index) => {
@@ -432,85 +512,135 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
         }
       });
       
-      const color = palette[nearestColorIndex];
-      output[i] = color.r;
-      output[i + 1] = color.g;
-      output[i + 2] = color.b;
-      output[i + 3] = 255;
-      
-      // Store color index for this pixel
       const pixelIndex = i / 4;
       colorMap[pixelIndex] = nearestColorIndex;
     }
     
-    previewCtx.putImageData(outputData, 0, 0);
-    
-    // Detect edges using both methods
-    // First, detect edges based on color differences (Sobel)
-    const colorEdges = detectEdges(outputData, settings.edgeThreshold);
-    
-    // Also detect edges based on region boundaries (color map changes)
-    // This ensures we catch all boundaries even if colors are similar
-    const regionEdges = detectRegionEdges(colorMap, width, height);
-    
-    // Combine both edge detections - if either method detects an edge, mark it
-    const edges = new Uint8ClampedArray(width * height);
-    for (let i = 0; i < edges.length; i++) {
-      edges[i] = (colorEdges[i] > 128 || regionEdges[i] > 128) ? 255 : 0;
+    // Remove thin regions
+    if (settings.minRegionWidth > 0) {
+      colorMap = removeThinRegions(colorMap, width, height, settings.minRegionWidth);
     }
     
-    // Create preview image (colorized with edges)
+    // Merge small regions
+    if (settings.minRegionSize > 0) {
+      colorMap = mergeSmallRegions(colorMap, width, height, palette, settings.minRegionSize);
+    }
+    
+    // Create output image
+    const outputData = new ImageData(width, height);
+    const output = outputData.data;
+    
+    for (let i = 0; i < colorMap.length; i++) {
+      const colorIndex = colorMap[i];
+      if (colorIndex !== undefined && colorIndex < palette.length) {
+        const color = palette[colorIndex];
+        const idx = i * 4;
+        output[idx] = color.r;
+        output[idx + 1] = color.g;
+        output[idx + 2] = color.b;
+        output[idx + 3] = 255;
+      }
+    }
+    
+    previewCtx.putImageData(outputData, 0, 0);
+    
+    // Find all valid regions
+    const regions = findAllRegions(colorMap, width, height, palette, settings.minRegionSize || 0);
+    
+    // Detect edges
+    const edges = detectRegionEdges(colorMap, width, height);
+    
+    // Create valid region pixel set
+    const validRegionPixels = new Set();
+    regions.forEach(region => {
+      region.pixels.forEach(pixel => {
+        validRegionPixels.add(pixel.y * width + pixel.x);
+      });
+    });
+    
+    // Filter edges to only show boundaries between valid regions
+    const filteredEdges = new Uint8ClampedArray(width * height);
+    for (let i = 0; i < edges.length; i++) {
+      if (edges[i] > 128 && validRegionPixels.has(i)) {
+        const y = Math.floor(i / width);
+        const x = i % width;
+        const neighbors = [
+          { x: x - 1, y: y },
+          { x: x + 1, y: y },
+          { x: x, y: y - 1 },
+          { x: x, y: y + 1 }
+        ];
+        
+        let isValidEdge = false;
+        for (const neighbor of neighbors) {
+          if (neighbor.x >= 0 && neighbor.x < width && 
+              neighbor.y >= 0 && neighbor.y < height) {
+            const nIdx = neighbor.y * width + neighbor.x;
+            if (validRegionPixels.has(nIdx) && colorMap[nIdx] !== colorMap[i]) {
+              isValidEdge = true;
+              break;
+            }
+          }
+        }
+        
+        filteredEdges[i] = isValidEdge ? 255 : 0;
+      } else {
+        filteredEdges[i] = 0;
+      }
+    }
+    
+    // Create preview image
     const previewImageData = previewCtx.getImageData(0, 0, width, height);
     const previewData = previewImageData.data;
     
-    for (let i = 0; i < edges.length; i++) {
-      if (edges[i] > 128) {
+    for (let i = 0; i < filteredEdges.length; i++) {
+      if (filteredEdges[i] > 128) {
         const idx = i * 4;
-        previewData[idx] = 0;     // R
-        previewData[idx + 1] = 0; // G
-        previewData[idx + 2] = 0; // B
-        previewData[idx + 3] = 255; // A
+        previewData[idx] = 0;
+        previewData[idx + 1] = 0;
+        previewData[idx + 2] = 0;
+        previewData[idx + 3] = 255;
       }
     }
     
     previewCtx.putImageData(previewImageData, 0, 0);
     
-    // Create paint project image (white background, black outlines, numbers)
-    // Fill with white
+    // Create project image (white background, black outlines, numbers)
     projectCtx.fillStyle = '#FFFFFF';
     projectCtx.fillRect(0, 0, width, height);
     
-    // Draw black edges
     const projectImageData = projectCtx.createImageData(width, height);
     const projectData = projectImageData.data;
     
-    for (let i = 0; i < edges.length; i++) {
-      if (edges[i] > 128) {
+    for (let i = 0; i < filteredEdges.length; i++) {
+      if (filteredEdges[i] > 128) {
         const idx = i * 4;
-        projectData[idx] = 0;     // R
-        projectData[idx + 1] = 0; // G
-        projectData[idx + 2] = 0; // B
-        projectData[idx + 3] = 255; // A
+        projectData[idx] = 0;
+        projectData[idx + 1] = 0;
+        projectData[idx + 2] = 0;
+        projectData[idx + 3] = 255;
       } else {
         const idx = i * 4;
-        projectData[idx] = 255;     // R
-        projectData[idx + 1] = 255; // G
-        projectData[idx + 2] = 255; // B
-        projectData[idx + 3] = 255; // A
+        projectData[idx] = 255;
+        projectData[idx + 1] = 255;
+        projectData[idx + 2] = 255;
+        projectData[idx + 3] = 255;
       }
     }
     
     projectCtx.putImageData(projectImageData, 0, 0);
     
-    // Find all disconnected regions for each color
-    const { regions } = findDisconnectedRegions(colorMap, width, height, palette);
+    // Draw numbers
+    const fontSize = Math.max(14, Math.min(width, height) / 35);
+    projectCtx.font = `bold ${fontSize}px Arial`;
+    projectCtx.textAlign = 'center';
+    projectCtx.textBaseline = 'middle';
+    projectCtx.fillStyle = '#AAAAAA';
     
-    // Helper function to check if a position is safe from edges
     function isPositionSafe(x, y, edges, width, height, safeRadius) {
       const centerX = Math.floor(x);
       const centerY = Math.floor(y);
       
-      // Check a small area around the position
       for (let dy = -safeRadius; dy <= safeRadius; dy++) {
         for (let dx = -safeRadius; dx <= safeRadius; dx++) {
           const checkX = centerX + dx;
@@ -522,92 +652,64 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
           
           const pixelIdx = checkY * width + checkX;
           if (pixelIdx >= 0 && pixelIdx < edges.length && edges[pixelIdx] > 128) {
-            return false; // Found an edge nearby
+            return false;
           }
         }
       }
-      return true; // Position is safe
+      return true;
     }
     
-    // Draw numbers on paint project
-    const fontSize = Math.max(12, Math.min(width, height) / 40);
-    const safeRadius = Math.max(2, fontSize / 8); // Safe distance from edges
-    projectCtx.font = `bold ${fontSize}px Arial`;
-    projectCtx.textAlign = 'center';
-    projectCtx.textBaseline = 'middle';
-    projectCtx.fillStyle = '#AAAAAA'; // Light grey color
+    const safeRadius = Math.max(3, fontSize / 6);
     
-    // Draw numbers for each disconnected region - EVERY region gets its own number
     regions.forEach(region => {
-      if (region.pixels.length > 0) {
-        let x = region.centerX;
-        let y = region.centerY;
-        let foundGoodPosition = false;
+      let x = region.centerX;
+      let y = region.centerY;
+      let foundGoodPosition = false;
+      
+      if (isPositionSafe(x, y, filteredEdges, width, height, safeRadius)) {
+        foundGoodPosition = true;
+      } else {
+        const maxRadius = Math.min(width, height) / 3;
+        const stepSize = Math.max(4, Math.min(width, height) / 80);
+        let currentRadius = stepSize;
+        let attempts = 0;
+        const maxAttempts = 50;
         
-        // First try the center
-        if (isPositionSafe(x, y, edges, width, height, safeRadius)) {
-          foundGoodPosition = true;
-        } else {
-          // Try to find a good position by searching in a spiral pattern
-          const maxRadius = Math.min(width, height) / 4;
-          const stepSize = Math.max(3, Math.min(width, height) / 100);
-          let currentRadius = stepSize;
-          let attempts = 0;
-          const maxAttempts = 100;
-          
-          while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
-            // Try points in a circle around the center
-            const pointsOnCircle = Math.max(8, Math.floor(2 * Math.PI * currentRadius / stepSize));
-            for (let i = 0; i < pointsOnCircle; i++) {
-              const angle = (i / pointsOnCircle) * Math.PI * 2;
-              const testX = region.centerX + Math.cos(angle) * currentRadius;
-              const testY = region.centerY + Math.sin(angle) * currentRadius;
-              
-              // Make sure we're still in bounds and in the same region
-              const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
-              const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
-              const pixelIdx = boundedY * width + boundedX;
-              
-              // Check if this pixel belongs to this specific region
-              const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
-              
-              if (isInRegion && isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
-                x = boundedX;
-                y = boundedY;
-                foundGoodPosition = true;
-                break;
-              }
+        while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
+          const pointsOnCircle = Math.max(12, Math.floor(2 * Math.PI * currentRadius / stepSize));
+          for (let i = 0; i < pointsOnCircle; i++) {
+            const angle = (i / pointsOnCircle) * Math.PI * 2;
+            const testX = region.centerX + Math.cos(angle) * currentRadius;
+            const testY = region.centerY + Math.sin(angle) * currentRadius;
+            
+            const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
+            const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
+            
+            const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
+            
+            if (isInRegion && isPositionSafe(boundedX, boundedY, filteredEdges, width, height, safeRadius)) {
+              x = boundedX;
+              y = boundedY;
+              foundGoodPosition = true;
+              break;
             }
-            currentRadius += stepSize;
-            attempts++;
           }
+          currentRadius += stepSize;
+          attempts++;
         }
-        
-        // If we still haven't found a good position, use the center anyway
-        if (!foundGoodPosition) {
-          x = region.centerX;
-          y = region.centerY;
-        }
-        
-        // Draw the number in light grey
+      }
+      
+      if (foundGoodPosition || region.pixels.length > 0) {
         projectCtx.fillText(region.number.toString(), x, y);
       }
     });
     
-    // Generate debug visualization showing each region separately
-    const debugCanvas = document.createElement('canvas');
-    const debugCtx = debugCanvas.getContext('2d');
-    debugCanvas.width = width;
-    debugCanvas.height = height;
-    
-    // Create distinct colors for each disconnected region (for visualization)
+    // Create debug visualization
     const debugColors = regions.map((region, index) => {
-      // Generate distinct colors using HSV color space
-      const hue = (index * 360 / regions.length) % 360;
+      const hue = (index * 360 / Math.max(regions.length, 1)) % 360;
       const saturation = 70 + (index % 3) * 10;
       const value = 80 + (index % 2) * 15;
       
-      // Convert HSV to RGB
       const c = (value / 100) * (saturation / 100);
       const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
       const m = (value / 100) - c;
@@ -627,7 +729,6 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
       };
     });
     
-    // Create a map from pixel to region index for quick lookup
     const pixelToRegion = new Array(width * height).fill(-1);
     regions.forEach((region, regionIndex) => {
       region.pixels.forEach(pixel => {
@@ -636,7 +737,6 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
       });
     });
     
-    // Draw each disconnected region with its debug color
     const debugImageData = debugCtx.createImageData(width, height);
     const debugData = debugImageData.data;
     
@@ -650,7 +750,6 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
         debugData[idx + 2] = debugColor.b;
         debugData[idx + 3] = 255;
       } else {
-        // White for unmapped pixels
         const idx = i * 4;
         debugData[idx] = 255;
         debugData[idx + 1] = 255;
@@ -661,21 +760,21 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
     
     debugCtx.putImageData(debugImageData, 0, 0);
     
-    // Draw edges on debug image
-    for (let i = 0; i < edges.length; i++) {
-      if (edges[i] > 128) {
+    // Draw edges on debug
+    for (let i = 0; i < filteredEdges.length; i++) {
+      if (filteredEdges[i] > 128) {
         const y = Math.floor(i / width);
         const x = i % width;
         const idx = (y * width + x) * 4;
-        debugData[idx] = 0;     // R
-        debugData[idx + 1] = 0; // G
-        debugData[idx + 2] = 0; // B
-        debugData[idx + 3] = 255; // A
+        debugData[idx] = 0;
+        debugData[idx + 1] = 0;
+        debugData[idx + 2] = 0;
+        debugData[idx + 3] = 255;
       }
     }
     debugCtx.putImageData(debugImageData, 0, 0);
     
-    // Draw region numbers on debug image
+    // Draw numbers on debug
     debugCtx.font = `bold ${fontSize}px Arial`;
     debugCtx.textAlign = 'center';
     debugCtx.textBaseline = 'middle';
@@ -684,58 +783,50 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
     debugCtx.lineWidth = 3;
     
     regions.forEach(region => {
-      if (region.pixels.length > 0) {
-        // Use the same position logic as the project image
-        let x = region.centerX;
-        let y = region.centerY;
-        let foundGoodPosition = false;
+      let x = region.centerX;
+      let y = region.centerY;
+      let foundGoodPosition = false;
+      
+      if (isPositionSafe(x, y, filteredEdges, width, height, safeRadius)) {
+        foundGoodPosition = true;
+      } else {
+        const maxRadius = Math.min(width, height) / 3;
+        const stepSize = Math.max(4, Math.min(width, height) / 80);
+        let currentRadius = stepSize;
+        let attempts = 0;
+        const maxAttempts = 50;
         
-        if (isPositionSafe(x, y, edges, width, height, safeRadius)) {
-          foundGoodPosition = true;
-        } else {
-          const maxRadius = Math.min(width, height) / 4;
-          const stepSize = Math.max(3, Math.min(width, height) / 100);
-          let currentRadius = stepSize;
-          let attempts = 0;
-          const maxAttempts = 100;
-          
-          while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
-            const pointsOnCircle = Math.max(8, Math.floor(2 * Math.PI * currentRadius / stepSize));
-            for (let i = 0; i < pointsOnCircle; i++) {
-              const angle = (i / pointsOnCircle) * Math.PI * 2;
-              const testX = region.centerX + Math.cos(angle) * currentRadius;
-              const testY = region.centerY + Math.sin(angle) * currentRadius;
-              
-              const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
-              const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
-              
-              // Check if this pixel belongs to this specific region
-              const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
-              
-              if (isInRegion && isPositionSafe(boundedX, boundedY, edges, width, height, safeRadius)) {
-                x = boundedX;
-                y = boundedY;
-                foundGoodPosition = true;
-                break;
-              }
+        while (currentRadius < maxRadius && attempts < maxAttempts && !foundGoodPosition) {
+          const pointsOnCircle = Math.max(12, Math.floor(2 * Math.PI * currentRadius / stepSize));
+          for (let i = 0; i < pointsOnCircle; i++) {
+            const angle = (i / pointsOnCircle) * Math.PI * 2;
+            const testX = region.centerX + Math.cos(angle) * currentRadius;
+            const testY = region.centerY + Math.sin(angle) * currentRadius;
+            
+            const boundedX = Math.max(0, Math.min(width - 1, Math.floor(testX)));
+            const boundedY = Math.max(0, Math.min(height - 1, Math.floor(testY)));
+            
+            const isInRegion = region.pixels.some(p => p.x === boundedX && p.y === boundedY);
+            
+            if (isInRegion && isPositionSafe(boundedX, boundedY, filteredEdges, width, height, safeRadius)) {
+              x = boundedX;
+              y = boundedY;
+              foundGoodPosition = true;
+              break;
             }
-            currentRadius += stepSize;
-            attempts++;
           }
+          currentRadius += stepSize;
+          attempts++;
         }
-        
-        if (!foundGoodPosition) {
-          x = region.centerX;
-          y = region.centerY;
-        }
-        
-        // Draw number with white outline for visibility
+      }
+      
+      if (foundGoodPosition || region.pixels.length > 0) {
         debugCtx.strokeText(region.number.toString(), x, y);
         debugCtx.fillText(region.number.toString(), x, y);
       }
     });
     
-    // Convert canvases to images
+    // Convert to images
     const previewImage = new Image();
     previewImage.src = previewCanvas.toDataURL();
     
@@ -750,12 +841,12 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
       imagesLoaded++;
       if (imagesLoaded === 3) {
         resolve({
-          previewImage: previewImage,
-          projectImage: projectImage,
-          debugImage: debugImage,
+          previewImage,
+          projectImage,
+          debugImage,
           palette: palette.map((color, index) => ({
             id: index + 1,
-            number: index + 1, // Single number for this color
+            number: index + 1,
             r: color.r,
             g: color.g,
             b: color.b,
@@ -773,4 +864,3 @@ export function generatePaintByNumber(image, difficulty = 'medium', customSettin
     debugImage.onload = checkComplete;
   });
 }
-

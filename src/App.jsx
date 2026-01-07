@@ -8,13 +8,14 @@ function App() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
-  const [debugMode, setDebugMode] = useState(false)
+  const [debugMode, setDebugMode] = useState(true)
   
   // Debug mode parameters
   const [debugColorCount, setDebugColorCount] = useState(16)
-  const [debugBlurRadius, setDebugBlurRadius] = useState(2)
-  const [debugEdgeThreshold, setDebugEdgeThreshold] = useState(0.2)
-  const [debugSimplify, setDebugSimplify] = useState(false)
+  const [debugBlurRadius, setDebugBlurRadius] = useState(4)
+  const [debugEdgeThreshold, setDebugEdgeThreshold] = useState(0.25)
+  const [debugMinRegionSize, setDebugMinRegionSize] = useState(80)
+  const [debugMinRegionWidth, setDebugMinRegionWidth] = useState(8)
   
   // Update debug sliders when difficulty changes
   useEffect(() => {
@@ -23,7 +24,8 @@ function App() {
       setDebugColorCount(settings.colorCount)
       setDebugBlurRadius(settings.blurRadius)
       setDebugEdgeThreshold(settings.edgeThreshold)
-      setDebugSimplify(settings.simplify)
+      setDebugMinRegionSize(settings.minRegionSize || 0)
+      setDebugMinRegionWidth(settings.minRegionWidth || 0)
     }
   }, [difficulty])
 
@@ -66,7 +68,8 @@ function App() {
           colorCount: debugColorCount,
           blurRadius: debugBlurRadius,
           edgeThreshold: debugEdgeThreshold,
-          simplify: debugSimplify
+          minRegionSize: debugMinRegionSize,
+          minRegionWidth: debugMinRegionWidth
         }
       }
       
@@ -232,15 +235,33 @@ function App() {
                   </label>
                 </div>
                 
-                <div className="debug-toggle-group">
-                  <label className="debug-toggle-label">
+                <div className="debug-slider-group">
+                  <label className="debug-slider-label">
+                    <span>Min Region Size: {debugMinRegionSize}</span>
                     <input
-                      type="checkbox"
-                      checked={debugSimplify}
-                      onChange={(e) => setDebugSimplify(e.target.checked)}
-                      className="debug-checkbox"
+                      type="range"
+                      min="0"
+                      max="500"
+                      step="10"
+                      value={debugMinRegionSize}
+                      onChange={(e) => setDebugMinRegionSize(parseInt(e.target.value))}
+                      className="debug-slider"
                     />
-                    <span>Simplify</span>
+                  </label>
+                </div>
+                
+                <div className="debug-slider-group">
+                  <label className="debug-slider-label">
+                    <span>Min Region Width: {debugMinRegionWidth}</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="30"
+                      step="1"
+                      value={debugMinRegionWidth}
+                      onChange={(e) => setDebugMinRegionWidth(parseInt(e.target.value))}
+                      className="debug-slider"
+                    />
                   </label>
                 </div>
               </div>
